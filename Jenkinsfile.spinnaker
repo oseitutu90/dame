@@ -1,0 +1,183 @@
+// Jenkinsfile.spinnaker - CI-only pipeline for Spinnaker CD
+// Builds, tests, pushes to GHCR with digest capture, triggers Spinnaker webhook
+
+pipeline {
+  agent {
+    kubernetes {
+      yaml '''
+        apiVersion: v1
+        kind: Pod
+        spec:
+          containers:
+          - name: maven
+            image: maven:3.9.6-eclipse-temurin-21
+            command:
+            - sleep
+            args:
+            - infinity
+            resources:
+              requests:
+                memory: "1Gi"
+                cpu: "500m"
+              limits:
+                memory: "2Gi"
+                cpu: "1"
+            volumeMounts:
+            - name: maven-cache
+              mountPath: /root/.m2
+          - name: tools
+            image: alpine/k8s:1.28.4
+            command:
+            - cat
+            tty: true
+          volumes:
+          - name: maven-cache
+            persistentVolumeClaim:
+              claimName: maven-repo-pvc
+        '''
+      defaultContainer 'maven'
+    }
+  }
+
+  environment {
+    APP_NAME = 'dame'
+    IMAGE = 'ghcr.io/oseitutu90/dame'
+    SPINNAKER_GATE = 'http://spin-gate.spinnaker.svc.cluster.local:8084'
+    SPINNAKER_WEBHOOK = 'dame-deploy'
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+        script {
+          sh 'git config --global --add safe.directory "${WORKSPACE}"'
+          env.GIT_SHA = sh(script: 'git rev-parse --short=8 HEAD', returnStdout: true).trim()
+          env.GIT_COMMIT_FULL = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+          env.GIT_COMMIT_MSG = sh(script: 'git log -1 --pretty=%B', returnStdout: true).trim()
+        }
+      }
+    }
+
+    stage('Test') {
+      steps {
+        sh 'mvn -B test'
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: '**/target/surefire-reports/*.xml'
+        }
+      }
+    }
+
+    stage('Build & Push') {
+      steps {
+        withCredentials([usernamePassword(
+            credentialsId: 'ghcr-creds',
+            usernameVariable: 'REG_USER',
+            passwordVariable: 'REG_PASS'
+        )]) {
+          sh """
+            mvn -B -Pproduction package jib:build -DskipTests \
+              -Djib.to.image=${IMAGE} \
+              -Djib.to.tag=${env.GIT_SHA} \
+              -Djib.to.auth.username=\$REG_USER \
+              -Djib.to.auth.password=\$REG_PASS \
+              -Djib.console=plain 2>&1 | tee jib-output.log
+          """
+          script {
+            // Capture digest from Jib output
+            // Jib outputs: "Built and pushed image as ghcr.io/..., digest: sha256:abc123..."
+            def digestMatch = sh(
+              script: "grep -oP 'digest: sha256:\\K[a-f0-9]{64}' jib-output.log | head -1 || true",
+              returnStdout: true
+            ).trim()
+
+            if (digestMatch) {
+              env.IMAGE_DIGEST = "sha256:${digestMatch}"
+              env.IMAGE_REF = "${IMAGE}@sha256:${digestMatch}"
+              echo "✅ Captured image digest: ${env.IMAGE_DIGEST}"
+            } else {
+              // Fallback: use crane or skopeo to get digest
+              echo "⚠️ Digest not found in Jib output, using tag-based reference"
+              env.IMAGE_DIGEST = ""
+              env.IMAGE_REF = "${IMAGE}:${env.GIT_SHA}"
+            }
+          }
+        }
+      }
+    }
+
+    stage('Trigger Spinnaker') {
+      steps {
+        container('tools') {
+          script {
+            def payload = """
+            {
+              "parameters": {
+                "imageDigest": "${env.IMAGE_REF}",
+                "imageTag": "${env.GIT_SHA}",
+                "gitSha": "${env.GIT_SHA}",
+                "gitCommit": "${env.GIT_COMMIT_FULL}",
+                "buildNumber": "${BUILD_NUMBER}",
+                "buildUrl": "${BUILD_URL}"
+              }
+            }
+            """
+
+            echo "🚀 Triggering Spinnaker pipeline via webhook..."
+            echo "   Image: ${env.IMAGE_REF}"
+            echo "   Tag: ${env.GIT_SHA}"
+
+            def response = sh(
+              script: """
+                curl -sf -X POST \
+                  ${SPINNAKER_GATE}/webhooks/webhook/${SPINNAKER_WEBHOOK} \
+                  -H 'Content-Type: application/json' \
+                  -d '${payload}' \
+                  -w '\\n%{http_code}'
+              """,
+              returnStdout: true
+            ).trim()
+
+            def lines = response.split('\n')
+            def httpCode = lines[-1]
+
+            if (httpCode == '200' || httpCode == '202') {
+              echo "✅ Spinnaker webhook triggered successfully (HTTP ${httpCode})"
+              if (lines.size() > 1) {
+                echo "   Response: ${lines[0..-2].join('\n')}"
+              }
+            } else {
+              error "❌ Failed to trigger Spinnaker webhook (HTTP ${httpCode})"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      echo """
+      ✅ CI Pipeline Complete
+      ━━━━━━━━━━━━━━━━━━━━━━
+      Build:  #${BUILD_NUMBER}
+      Commit: ${env.GIT_SHA}
+      Image:  ${env.IMAGE_REF}
+
+      Spinnaker will now handle deployment via blue-green strategy.
+      """
+    }
+    failure {
+      echo """
+      ❌ CI Pipeline Failed
+      ━━━━━━━━━━━━━━━━━━━━
+      Build:  #${BUILD_NUMBER}
+      Commit: ${env.GIT_SHA}
+
+      Check the logs above for details.
+      """
+    }
+  }
+}

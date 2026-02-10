@@ -1,0 +1,130 @@
+{
+  "name": "Dame Blue-Green Deploy",
+  "application": "dame",
+  "description": "Patch image via kubectl, wait, switch Istio traffic",
+  "triggers": [
+    {
+      "type": "docker",
+      "enabled": true,
+      "account": "ghcr-dame",
+      "organization": "oseitutu90",
+      "registry": "ghcr.io",
+      "repository": "oseitutu90/dame",
+      "tag": "^[0-9a-f]{7,12}$"
+    }
+  ],
+  "parameterConfig": [
+    {
+      "name": "targetColor",
+      "description": "Which color to deploy to",
+      "default": "green",
+      "hasOptions": true,
+      "options": [{"value": "green"}, {"value": "blue"}]
+    },
+    {
+      "name": "imageTag",
+      "description": "Image tag to deploy",
+      "default": "latest"
+    }
+  ],
+  "stages": [
+    {
+      "name": "Patch Deployment Image",
+      "type": "runJob",
+      "refId": "1",
+      "requisiteStageRefIds": [],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "patch-deploy-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 120,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "kubectl",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": ["kubectl set image deployment/dame-${TARGET_COLOR} dame=ghcr.io/oseitutu90/dame:${IMAGE_TAG} -n dame && kubectl rollout status deployment/dame-${TARGET_COLOR} -n dame --timeout=300s"],
+                  "env": [
+                    {"name": "TARGET_COLOR", "value": "${ parameters.targetColor }"},
+                    {"name": "IMAGE_TAG", "value": "${ parameters.imageTag }"}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Wait for Readiness",
+      "type": "wait",
+      "refId": "2",
+      "requisiteStageRefIds": ["1"],
+      "waitTime": 30
+    },
+    {
+      "name": "Switch Traffic",
+      "type": "runJob",
+      "refId": "3",
+      "requisiteStageRefIds": ["2"],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "switch-traffic-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 60,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "kubectl",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": ["ACTIVE=${TARGET_COLOR}; INACTIVE=$([ \"$ACTIVE\" = \"blue\" ] && echo \"green\" || echo \"blue\"); kubectl patch virtualservice dame-vs -n dame --type=merge -p '{\"spec\":{\"http\":[{\"route\":[{\"destination\":{\"host\":\"dame\",\"subset\":\"'$ACTIVE'\"},\"weight\":100},{\"destination\":{\"host\":\"dame\",\"subset\":\"'$INACTIVE'\"},\"weight\":0}]}]}}'"],
+                  "env": [
+                    {"name": "TARGET_COLOR", "value": "${ parameters.targetColor }"}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "notifications": [],
+  "expectedArtifacts": [],
+  "keepWaitingPipelines": false,
+  "limitConcurrent": true
+}

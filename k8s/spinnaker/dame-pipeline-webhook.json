@@ -1,0 +1,57 @@
+{
+  "name": "Blue-Green Deploy (Webhook)",
+  "application": "dame",
+  "description": "Deploy via webhook trigger to Jenkins",
+  "triggers": [
+    {
+      "type": "docker",
+      "enabled": true,
+      "account": "ghcr-dame",
+      "organization": "oseitutu90",
+      "registry": "ghcr.io",
+      "repository": "oseitutu90/dame",
+      "tag": "^[0-9a-f]{7,12}$"
+    }
+  ],
+  "parameterConfig": [
+    {
+      "name": "deployColor",
+      "description": "Which color to deploy to",
+      "default": "green",
+      "hasOptions": true,
+      "options": [
+        {"value": "green"},
+        {"value": "blue"}
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "name": "Trigger Jenkins Build",
+      "type": "webhook",
+      "refId": "1",
+      "requisiteStageRefIds": [],
+      "url": "http://jenkins.jenkins.svc.cluster.local:8080/job/dame/buildWithParameters",
+      "method": "POST",
+      "payload": "DEPLOY_COLOR=${parameters.deployColor}&AUTO_SWITCH=true&SKIP_BUILD=true",
+      "customHeaders": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "waitForCompletion": false,
+      "statusUrlResolution": "getMethod",
+      "failFastStatusCodes": [500, 503]
+    },
+    {
+      "name": "Wait for Deployment",
+      "type": "wait",
+      "refId": "2",
+      "requisiteStageRefIds": ["1"],
+      "waitTime": 180,
+      "comments": "Wait for Jenkins build to complete deployment"
+    }
+  ],
+  "notifications": [],
+  "expectedArtifacts": [],
+  "keepWaitingPipelines": false,
+  "limitConcurrent": true
+}

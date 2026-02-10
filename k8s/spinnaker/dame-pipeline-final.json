@@ -1,0 +1,189 @@
+{
+  "name": "Dame Blue-Green Deploy",
+  "application": "dame",
+  "description": "Deploy to inactive color, smoke test, switch Istio traffic via Gateway",
+  "triggers": [
+    {
+      "type": "docker",
+      "enabled": true,
+      "account": "ghcr-dame",
+      "organization": "oseitutu90",
+      "registry": "ghcr.io",
+      "repository": "oseitutu90/dame",
+      "tag": "^[0-9a-f]{7,12}$"
+    }
+  ],
+  "parameterConfig": [
+    {
+      "name": "targetColor",
+      "description": "Which color to deploy to (inactive color)",
+      "default": "green",
+      "hasOptions": true,
+      "options": [
+        {"value": "green"},
+        {"value": "blue"}
+      ]
+    },
+    {
+      "name": "imageTag",
+      "description": "Image tag to deploy (auto-filled from trigger)",
+      "default": "latest"
+    }
+  ],
+  "stages": [
+    {
+      "name": "Deploy Image to Target Color",
+      "type": "deployManifest",
+      "refId": "1",
+      "requisiteStageRefIds": [],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "moniker": {
+        "app": "dame"
+      },
+      "namespaceOverride": "dame",
+      "skipExpressionEvaluation": false,
+      "source": "text",
+      "trafficManagement": {
+        "enabled": false,
+        "options": {
+          "enableTraffic": false
+        }
+      },
+      "manifests": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "name": "dame-${parameters.targetColor}",
+            "namespace": "dame"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "dame",
+                "version": "${parameters.targetColor}"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/name": "dame",
+                  "version": "${parameters.targetColor}"
+                }
+              },
+              "spec": {
+                "containers": [
+                  {
+                    "name": "dame",
+                    "image": "ghcr.io/oseitutu90/dame:${parameters.imageTag}",
+                    "ports": [
+                      {
+                        "containerPort": 8080
+                      }
+                    ],
+                    "env": [
+                      {
+                        "name": "SPRING_PROFILES_ACTIVE",
+                        "value": "prod"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "httpGet": {
+                        "path": "/actuator/health/readiness",
+                        "port": 8080
+                      },
+                      "initialDelaySeconds": 30,
+                      "periodSeconds": 10
+                    },
+                    "livenessProbe": {
+                      "httpGet": {
+                        "path": "/actuator/health/liveness",
+                        "port": 8080
+                      },
+                      "initialDelaySeconds": 60,
+                      "periodSeconds": 30
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wait for Deployment Ready",
+      "type": "wait",
+      "refId": "2",
+      "requisiteStageRefIds": ["1"],
+      "waitTime": 60,
+      "comments": "Wait for Spring Boot to fully initialize (readiness probe)"
+    },
+    {
+      "name": "Smoke Test",
+      "type": "webhook",
+      "refId": "3",
+      "requisiteStageRefIds": ["2"],
+      "url": "http://dame-${parameters.targetColor}.dame.svc.cluster.local:8080/actuator/health",
+      "method": "GET",
+      "waitForCompletion": true,
+      "statusUrlResolution": "getMethod",
+      "successStatuses": "200",
+      "failFastStatusCodes": [500, 502, 503],
+      "comments": "Health check on target color before switching traffic"
+    },
+    {
+      "name": "Switch Traffic to Target Color",
+      "type": "deployManifest",
+      "refId": "4",
+      "requisiteStageRefIds": ["3"],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "moniker": {
+        "app": "dame"
+      },
+      "namespaceOverride": "dame",
+      "source": "text",
+      "manifests": [
+        {
+          "apiVersion": "networking.istio.io/v1beta1",
+          "kind": "VirtualService",
+          "metadata": {
+            "name": "dame-vs",
+            "namespace": "dame"
+          },
+          "spec": {
+            "hosts": ["dame.local", "dame.example.com", "dame", "*"],
+            "gateways": ["dame-gateway", "mesh"],
+            "http": [
+              {
+                "route": [
+                  {
+                    "destination": {
+                      "host": "dame",
+                      "subset": "${parameters.targetColor}"
+                    },
+                    "weight": 100
+                  },
+                  {
+                    "destination": {
+                      "host": "dame",
+                      "subset": "${parameters.targetColor == 'blue' ? 'green' : 'blue'}"
+                    },
+                    "weight": 0
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "notifications": [],
+  "expectedArtifacts": [],
+  "keepWaitingPipelines": false,
+  "limitConcurrent": true
+}

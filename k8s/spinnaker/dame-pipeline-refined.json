@@ -1,0 +1,267 @@
+{
+  "name": "Dame Blue-Green Deploy",
+  "application": "dame",
+  "description": "Refined blue-green pipeline with auto-detect, guardrails, and auto-rollback",
+  "triggers": [
+    {
+      "type": "webhook",
+      "enabled": true,
+      "source": "dame-deploy"
+    }
+  ],
+  "parameterConfig": [
+    {
+      "name": "imageDigest",
+      "description": "Full image reference with SHA256 digest",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "imageTag",
+      "description": "Image tag (git SHA)",
+      "default": "latest",
+      "required": false
+    }
+  ],
+  "stages": [
+    {
+      "name": "Deploy to Inactive Color",
+      "type": "runJob",
+      "refId": "1",
+      "requisiteStageRefIds": [],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "comments": "Auto-detect inactive color, patch deployment, wait for rollout",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "deploy-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 120,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "deploy",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": [
+                    "set -e; ACTIVE=$(kubectl get vs dame-vs -n dame -o jsonpath='{.spec.http[0].route[?(@.weight==100)].destination.subset}'); INACTIVE=$([ \"$ACTIVE\" = 'blue' ] && echo 'green' || echo 'blue'); echo \"SPINNAKER_PROPERTY_ACTIVE_COLOR=$ACTIVE\"; echo \"SPINNAKER_PROPERTY_INACTIVE_COLOR=$INACTIVE\"; IMAGE=\"$IMAGE_REF\"; if [ -z \"$IMAGE\" ] || [ \"$IMAGE\" = \"ghcr.io/oseitutu90/dame:\" ]; then IMAGE=\"ghcr.io/oseitutu90/dame:$IMAGE_TAG\"; fi; echo \"Deploying $IMAGE to dame-$INACTIVE (active: $ACTIVE)\"; kubectl set image deployment/dame-$INACTIVE dame=$IMAGE -n dame; kubectl rollout status deployment/dame-$INACTIVE -n dame --timeout=300s; echo \"Rollout complete\"; kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=dame,version=$INACTIVE -n dame --timeout=180s; echo \"Pods ready\""
+                  ],
+                  "env": [
+                    {"name": "IMAGE_REF", "value": "${ parameters.imageDigest }"},
+                    {"name": "IMAGE_TAG", "value": "${ parameters.imageTag }"}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "propertyFile": "deploy"
+    },
+    {
+      "name": "Smoke Test",
+      "type": "runJob",
+      "refId": "2",
+      "requisiteStageRefIds": ["1"],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "comments": "Health check before traffic switch",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "smoke-test-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 60,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "test",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": [
+                    "INACTIVE=$(kubectl get vs dame-vs -n dame -o jsonpath='{.spec.http[0].route[?(@.weight==0)].destination.subset}'); echo \"Smoke testing dame-$INACTIVE\"; for i in 1 2 3; do kubectl exec -n dame deploy/dame-$INACTIVE -c dame -- curl -sf localhost:8080/actuator/health && echo \"PASSED\" && exit 0; echo \"Attempt $i failed\"; sleep 10; done; exit 1"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Switch Traffic",
+      "type": "runJob",
+      "refId": "3",
+      "requisiteStageRefIds": ["2"],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "comments": "Switch 100% traffic to new deployment",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "switch-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 60,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "switch",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": [
+                    "ACTIVE=$(kubectl get vs dame-vs -n dame -o jsonpath='{.spec.http[0].route[?(@.weight==100)].destination.subset}'); INACTIVE=$([ \"$ACTIVE\" = 'blue' ] && echo 'green' || echo 'blue'); echo \"Switching traffic: $ACTIVE -> $INACTIVE\"; kubectl patch virtualservice dame-vs -n dame --type=merge -p '{\"spec\":{\"http\":[{\"route\":[{\"destination\":{\"host\":\"dame\",\"subset\":\"'$INACTIVE'\"},\"weight\":100},{\"destination\":{\"host\":\"dame\",\"subset\":\"'$ACTIVE'\"},\"weight\":0}]}]}}'; echo \"Traffic switched to $INACTIVE\"; echo \"SPINNAKER_PROPERTY_NEW_ACTIVE=$INACTIVE\"; echo \"SPINNAKER_PROPERTY_OLD_ACTIVE=$ACTIVE\""
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "propertyFile": "switch"
+    },
+    {
+      "name": "Guardrail (2 min)",
+      "type": "wait",
+      "refId": "4",
+      "requisiteStageRefIds": ["3"],
+      "waitTime": 120,
+      "comments": "Observation window"
+    },
+    {
+      "name": "Health Check",
+      "type": "runJob",
+      "refId": "5",
+      "requisiteStageRefIds": ["4"],
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "failPipeline": false,
+      "continuePipeline": true,
+      "comments": "Post-switch health validation",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "health-check-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 60,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "check",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": [
+                    "PASS=0; FAIL=0; for i in 1 2 3 4 5; do echo \"Check $i/5\"; if kubectl exec -n dame deploy/dame -c dame -- curl -sf localhost:8080/actuator/health; then PASS=$((PASS+1)); echo \" OK\"; else FAIL=$((FAIL+1)); echo \" FAIL\"; fi; [ $i -lt 5 ] && sleep 20; done; echo \"Results: $PASS pass, $FAIL fail\"; [ $FAIL -gt 1 ] && exit 1; exit 0"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Auto-Rollback",
+      "type": "runJob",
+      "refId": "6",
+      "requisiteStageRefIds": ["5"],
+      "stageEnabled": {
+        "type": "expression",
+        "expression": "${#stage('Health Check')['status'].toString() == 'TERMINAL'}"
+      },
+      "account": "dame-k8s",
+      "cloudProvider": "kubernetes",
+      "application": "dame",
+      "comments": "Rollback on health check failure",
+      "manifest": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+          "generateName": "rollback-",
+          "namespace": "dame"
+        },
+        "spec": {
+          "backoffLimit": 0,
+          "ttlSecondsAfterFinished": 60,
+          "template": {
+            "metadata": {
+              "annotations": {
+                "sidecar.istio.io/inject": "false"
+              }
+            },
+            "spec": {
+              "restartPolicy": "Never",
+              "serviceAccountName": "jenkins-deployer",
+              "containers": [
+                {
+                  "name": "rollback",
+                  "image": "bitnami/kubectl:latest",
+                  "command": ["/bin/sh", "-c"],
+                  "args": [
+                    "CURRENT=$(kubectl get vs dame-vs -n dame -o jsonpath='{.spec.http[0].route[?(@.weight==100)].destination.subset}'); PREVIOUS=$([ \"$CURRENT\" = 'blue' ] && echo 'green' || echo 'blue'); echo \"ROLLBACK: $CURRENT -> $PREVIOUS\"; kubectl patch virtualservice dame-vs -n dame --type=merge -p '{\"spec\":{\"http\":[{\"route\":[{\"destination\":{\"host\":\"dame\",\"subset\":\"'$PREVIOUS'\"},\"weight\":100},{\"destination\":{\"host\":\"dame\",\"subset\":\"'$CURRENT'\"},\"weight\":0}]}]}}'; echo \"Rolled back to $PREVIOUS\""
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "notifications": [],
+  "expectedArtifacts": [],
+  "keepWaitingPipelines": false,
+  "limitConcurrent": true
+}

@@ -1,0 +1,24 @@
+# Updated VirtualService for Dame with Istio Gateway
+# Separate external and internal traffic properly
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: dame-vs
+  namespace: dame
+spec:
+  hosts:
+  - "dame.local"
+  - "dame"  # Internal mesh traffic (service name)
+  gateways:
+  - dame-gateway     # External traffic via Istio Ingress Gateway
+  - mesh             # Internal mesh traffic (sidecar-to-sidecar)
+  http:
+  - route:
+    - destination:
+        host: dame
+        subset: blue
+      weight: 100
+    - destination:
+        host: dame
+        subset: green
+      weight: 0

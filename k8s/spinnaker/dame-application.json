@@ -1,0 +1,7 @@
+{
+  "name": "dame",
+  "email": "oseitutu90@example.com",
+  "cloudProviders": "kubernetes",
+  "instancePort": 8080,
+  "description": "Dame application with blue-green deployments via Istio"
+}

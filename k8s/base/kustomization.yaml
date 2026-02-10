@@ -9,7 +9,7 @@ resources:
   - secret.yaml
   - deployment.yaml
   - service.yaml
-  - ingress.yaml
+  # ingress.yaml removed - using Istio Gateway via Tailscale instead
 
 commonLabels:
   app.kubernetes.io/managed-by: argocd

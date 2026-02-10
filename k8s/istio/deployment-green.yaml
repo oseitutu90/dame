@@ -5,17 +5,23 @@ metadata:
   namespace: dame
   labels:
     app.kubernetes.io/name: dame
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/part-of: dame-app
     version: green
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: dame
+      app.kubernetes.io/managed-by: argocd
+      app.kubernetes.io/part-of: dame-app
       version: green
   template:
     metadata:
       labels:
         app.kubernetes.io/name: dame
+        app.kubernetes.io/managed-by: argocd
+        app.kubernetes.io/part-of: dame-app
         version: green
     spec:
       containers:

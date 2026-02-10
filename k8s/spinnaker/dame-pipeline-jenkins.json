@@ -1,0 +1,59 @@
+{
+  "name": "Blue-Green Deploy (Jenkins)",
+  "application": "dame",
+  "description": "Trigger Jenkins to deploy, smoke test, and switch Istio traffic",
+  "triggers": [
+    {
+      "type": "docker",
+      "enabled": true,
+      "account": "ghcr-dame",
+      "organization": "oseitutu90",
+      "registry": "ghcr.io",
+      "repository": "oseitutu90/dame",
+      "tag": "^[0-9a-f]{7,12}$"
+    }
+  ],
+  "parameterConfig": [
+    {
+      "name": "deployColor",
+      "description": "Which color to deploy to",
+      "default": "green",
+      "hasOptions": true,
+      "options": [
+        {"value": "green"},
+        {"value": "blue"}
+      ]
+    },
+    {
+      "name": "autoSwitch",
+      "description": "Auto-switch traffic after deployment",
+      "default": "true",
+      "hasOptions": true,
+      "options": [
+        {"value": "true"},
+        {"value": "false"}
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "name": "Deploy via Jenkins",
+      "type": "jenkins",
+      "refId": "1",
+      "requisiteStageRefIds": [],
+      "master": "jenkins-main",
+      "job": "dame",
+      "parameters": {
+        "DEPLOY_COLOR": "${parameters.deployColor}",
+        "AUTO_SWITCH": "${parameters.autoSwitch}",
+        "SKIP_BUILD": "true"
+      },
+      "waitForCompletion": true,
+      "markUnstableAsSuccessful": false
+    }
+  ],
+  "notifications": [],
+  "expectedArtifacts": [],
+  "keepWaitingPipelines": false,
+  "limitConcurrent": true
+}
