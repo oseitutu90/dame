@@ -73,5 +73,3 @@ spec:
             port: http
           initialDelaySeconds: 90
           periodSeconds: 30
-      imagePullSecrets:
-      - name: ghcr-secret
