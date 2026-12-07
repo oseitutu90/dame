@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: dame
-          image: ghcr.io/oseitutu90/dame:d57cfb5
+          image: ghcr.io/oseitutu90/dame:cb2c68d
           imagePullPolicy: Always
           ports:
             - name: http
