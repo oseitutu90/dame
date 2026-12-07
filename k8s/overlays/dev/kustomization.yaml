@@ -3,7 +3,7 @@ kind: Kustomization
 resources:
   - ../../base
 namespace: dame
-# Image transformer - Argo CD Image Updater will modify newTag
-images:
-  - name: ghcr.io/oseitutu90/dame
-    newTag: 93dfe346
+# Image tag is written by the GitHub Actions "Update Kubernetes Manifests" job
+# directly in k8s/base/deployment.yaml. Do NOT add a kustomize `images:`
+# transformer here or an Image Updater config — they will silently override
+# the base and cause deployment drift (we hit this on 2026-12-06).
